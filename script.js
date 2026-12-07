@@ -50,7 +50,9 @@ function newData(){
     history: [],
     levelHistory: [],
     goals: [],
-    goalBonus: {}
+    goalBonus: {},
+    monthlyRewards: [],
+    profileCreatedAt: new Date().toISOString()
   };
 }
 let data = newData();
@@ -61,6 +63,53 @@ function normalize(){
   if(!data.levelHistory) data.levelHistory=[];
   if(!data.goals) data.goals=[];
   if(!data.goalBonus) data.goalBonus={};
+  if(!data.monthlyRewards) data.monthlyRewards=[];
+  if(!data.profileCreatedAt){
+    const firstMonth=data.history.map(recordMonthKey).filter(Boolean).sort()[0];
+    data.profileCreatedAt=firstMonth?`${firstMonth}-01T00:00:00.000Z`:new Date().toISOString();
+  }
+}
+
+function tokyoMonthKey(date){
+  if(!(date instanceof Date) || Number.isNaN(date.getTime()))return null;
+  const parts=new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Tokyo",year:"numeric",month:"2-digit"}).formatToParts(date);
+  return `${parts.find(x=>x.type==="year").value}-${parts.find(x=>x.type==="month").value}`;
+}
+function recordMonthKey(record){
+  if(record.createdAt)return tokyoMonthKey(new Date(record.createdAt));
+  const match=String(record.date||"").match(/^(\d{4})[/-](\d{1,2})[/-](\d{1,2})/);
+  if(match)return `${match[1]}-${String(Number(match[2])).padStart(2,"0")}`;
+  return tokyoMonthKey(new Date(record.date));
+}
+function previousMonthKey(){
+  const parts=new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Tokyo",year:"numeric",month:"2-digit"}).formatToParts(new Date());
+  const previous=new Date(Date.UTC(Number(parts.find(x=>x.type==="year").value),Number(parts.find(x=>x.type==="month").value)-2,1));
+  return `${previous.getUTCFullYear()}-${String(previous.getUTCMonth()+1).padStart(2,"0")}`;
+}
+function nextMonthKey(key){
+  const [year,month]=key.split("-").map(Number), next=new Date(Date.UTC(year,month,1));
+  return `${next.getUTCFullYear()}-${String(next.getUTCMonth()+1).padStart(2,"0")}`;
+}
+function ensureMonthlyBadges(){
+  const endMonth=previousMonthKey();
+  const startMonth=tokyoMonthKey(new Date(data.profileCreatedAt));
+  if(!startMonth || startMonth>endMonth)return false;
+  const earned=new Set(data.monthlyRewards.map(x=>x.month));
+  let month=startMonth, changed=false, guard=0;
+  while(month<=endMonth && guard++<2400){
+    if(!earned.has(month)){
+      const expThroughMonth=data.history.reduce((sum,record)=>{
+        const recordedMonth=recordMonthKey(record);
+        return recordedMonth && recordedMonth<=month?sum+(Number(record.exp)||0)+(Number(record.bonus)||0):sum;
+      },0);
+      const level=levelInfo(expThroughMonth).level;
+      data.monthlyRewards.push({month,level,title:skillTitle(level)});
+      earned.add(month); changed=true;
+    }
+    month=nextMonthKey(month);
+  }
+  data.monthlyRewards.sort((a,b)=>b.month.localeCompare(a.month));
+  return changed;
 }
 
 /* ===== ユーザーごとのクラウド保存 ===== */
@@ -150,6 +199,13 @@ function renderAchievements(){
     `<div class="achievement ${a[2]?"":"locked"}"><strong>${a[0]}</strong><small>${a[1]} ${a[2]?"✓":"🔒"}</small></div>`
   ).join("");
 }
+function renderMonthlyRewards(){
+  const el=document.getElementById("monthlyRewardList");
+  if(!el)return;
+  el.innerHTML=data.monthlyRewards.map(x=>
+    `<div class="achievement"><strong>🎖️ ${escapeHtml(x.month)}・総合 Lv.${Number(x.level)||1}</strong><small>${escapeHtml(x.title||skillTitle(Number(x.level)||1))} バッジ獲得</small></div>`
+  ).join("") || "<p>月次報酬はまだありません。月末のレベルに応じて、翌月にバッジが付与されます。</p>";
+}
 function drawGrowthChart(){
   const c=document.getElementById("growthChart"),ctx=c.getContext("2d");
   const dpr=window.devicePixelRatio||1,w=c.clientWidth||600,h=180;
@@ -223,7 +279,7 @@ function render(){
   document.getElementById("history").innerHTML=data.history.slice().reverse().map(x=>
     `<div class="history-item"><div><b>${escapeHtml(x.name)}</b><br><small>${escapeHtml(x.category)}・${escapeHtml(x.software)}・${x.date}<br>${Number(x.unitPriceYen||0)}円 × ${Number(x.quantity||1)}個 = ${Number(x.wageYen||0).toLocaleString("ja-JP")}円</small></div><span class="exp">+${x.exp+(x.bonus||0)} EXP${x.bonus?`<br><small>🎯 目標ボーナス+${x.bonus}</small>`:""}</span></div>`
   ).join("") || "<p>まだ記録がありません。</p>";
-  renderSoftware();renderSkills();renderAchievements();drawGrowthChart();renderLevelHistory();renderGoals();renderGoalSelect();
+  renderSoftware();renderSkills();renderAchievements();renderMonthlyRewards();drawGrowthChart();renderLevelHistory();renderGoals();renderGoalSelect();
 }
 function escapeHtml(s){return String(s).replace(/[&<>"']/g,m=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#039;"}[m]))}
 
@@ -248,7 +304,7 @@ document.getElementById("workForm").addEventListener("submit",e=>{
   data.skills[software].exp+=exp;
   data.skills[software].uses++;
   data.skills[software].minutes+=minutes;
-  const record={name,category,software,minutes,exp,quantity,unitPriceYen,wageYen:quantity*unitPriceYen,date:new Date().toLocaleString("ja-JP")};
+  const record={name,category,software,minutes,exp,quantity,unitPriceYen,wageYen:quantity*unitPriceYen,date:new Date().toLocaleString("ja-JP"),createdAt:new Date().toISOString()};
   if(goal){record.goalId=goal.id;record.periodKey=pKey;}
   data.history.push(record);
   // 目標を今回の記録で達成したら、その期間に1回だけボーナスEXP
@@ -381,6 +437,7 @@ async function loadUserData(user){
     await flushSave();
   }
   normalize(); ensureSkills();
+  if(ensureMonthlyBadges())await flushSave();
   await loadProcessRates();
   document.getElementById("userEmail").textContent = user.email;
   updateWorkPresets();
@@ -409,7 +466,7 @@ async function renderAdmin(){
   try{
     const result=await httpsCallable(functions,"getAdminOverview")();
     list.innerHTML=`<form id="adminAddForm" class="two"><label>管理者にする利用者のメールアドレス<input id="adminEmail" type="email" required></label><button class="main-btn" type="submit">管理者に追加</button></form>`+
-      result.data.users.map(u=>`<div class="admin-row"><span>${escapeHtml(u.email||u.uid)}<small>工賃合計 ${Number(u.wageYen||0).toLocaleString("ja-JP")}円</small></span><span>${u.admin?"管理者":"利用者"}${u.email?` <button type="button" class="small-btn" data-email="${escapeHtml(u.email)}" data-enabled="${u.admin?"false":"true"}">${u.admin?"管理者解除":"管理者にする"}</button>`:""}</span></div>`).join("")||"<p>利用者はいません。</p>`;
+      result.data.users.map(u=>`<div class="admin-row"><span>${escapeHtml(u.email||u.uid)}<small>工賃合計 ${Number(u.wageYen||0).toLocaleString("ja-JP")}円</small></span><span>${u.admin?"管理者":"利用者"}${u.email?` <button type="button" class="small-btn" data-email="${escapeHtml(u.email)}" data-enabled="${u.admin?"false":"true"}">${u.admin?"管理者解除":"管理者にする"}</button>`:""}</span></div>`).join("")||"<p>利用者はいません。</p>";
     list.querySelector("#adminAddForm").addEventListener("submit",async e=>{e.preventDefault(); await setAdminByEmail(document.getElementById("adminEmail").value,true);});
     list.querySelectorAll("button[data-email]").forEach(b=>b.addEventListener("click",()=>setAdminByEmail(b.dataset.email,b.dataset.enabled==="true")));
   }catch(e){list.textContent="管理者情報を取得できませんでした。Cloud Functionsの公開と管理者設定を確認してください。";console.error(e);}

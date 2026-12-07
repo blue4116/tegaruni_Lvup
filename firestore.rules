@@ -1,27 +1,69 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    function signedIn() { return request.auth != null; }
+    // Data model:
+    // users/{uid}: { data: { selected, skills, history, levelHistory, goals, goalBonus, monthlyRewards, profileCreatedAt }, updatedAt }
+    // admins/{uid}: server-managed role marker; no client writes
+    // settings/processRates: { rates: map, updatedAt }; admin writes only
+    // Monthly badges are stored inside the owning user's profile because they are display-only rewards.
+    // All users/{uid} data belongs to that UID. List/map limits bound profile growth.
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return signedIn() && request.auth.uid == userId;
+    }
+
     function isAdmin() {
       return signedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
     }
 
-    // 利用者は自分の記録だけを変更でき、管理者は全員分を閲覧できます。
-    match /users/{userId} {
-      allow read: if signedIn() && (request.auth.uid == userId || isAdmin());
-      allow create, update, delete: if signedIn() && request.auth.uid == userId;
+    function validUserProfile() {
+      let profile = request.resource.data;
+      let d = profile.data;
+      return profile.keys().hasAll(['data', 'updatedAt'])
+        && profile.keys().hasOnly(['data', 'updatedAt'])
+        && profile.updatedAt is timestamp
+        && d is map
+        && d.keys().hasAll(['selected', 'skills', 'history', 'levelHistory', 'goals', 'goalBonus', 'monthlyRewards', 'profileCreatedAt'])
+        && d.keys().hasOnly(['selected', 'skills', 'history', 'levelHistory', 'goals', 'goalBonus', 'monthlyRewards', 'profileCreatedAt'])
+        && d.selected is list && d.selected.size() <= 100
+        && d.skills is map && d.skills.size() <= 100
+        && d.history is list && d.history.size() <= 5000
+        && d.levelHistory is list && d.levelHistory.size() <= 5000
+        && d.goals is list && d.goals.size() <= 100
+        && d.goalBonus is map && d.goalBonus.size() <= 5000
+        && d.monthlyRewards is list && d.monthlyRewards.size() <= 2400
+        && d.profileCreatedAt is string && d.profileCreatedAt.size() <= 40;
     }
 
-    // 管理者一覧は本人の権限表示と管理者画面からの閲覧のみ。変更はCloud Functions限定。
+    function validRateSettings() {
+      return request.resource.data.keys().hasAll(['rates', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['rates', 'updatedAt'])
+        && request.resource.data.rates is map
+        && request.resource.data.rates.size() <= 1000
+        && request.resource.data.updatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) || isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isOwner(userId) && validUserProfile();
+      allow delete: if false;
+    }
+
     match /admins/{userId} {
-      allow read: if signedIn() && (request.auth.uid == userId || isAdmin());
+      allow get: if isOwner(userId) || isAdmin();
+      allow list: if isAdmin();
       allow write: if false;
     }
 
-    // 工程の単価はログイン利用者が読み取り、管理者だけが変更できます。
-    match /settings/{settingId} {
-      allow read: if signedIn();
-      allow write: if isAdmin();
+    match /settings/processRates {
+      allow get: if signedIn();
+      allow list: if false;
+      allow create, update: if isAdmin() && validRateSettings();
+      allow delete: if false;
     }
   }
 }

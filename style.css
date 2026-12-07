@@ -16,6 +16,7 @@ label{display:block;font-weight:700;margin:12px 0}input,select{display:block;wid
 @media(max-width:600px){.header{padding:14px 4%}.container{padding:16px 10px 40px}.card{padding:17px}.two,.stats{grid-template-columns:1fr}.level-row span{font-size:1.8rem}}
 
 .achievement-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px}
+.reward-note{margin:-6px 0 14px;color:#777;font-size:.9rem}
 .achievement{border:1px solid var(--line);border-radius:12px;padding:14px;background:#fcfbf8}
 .achievement.locked{opacity:.45}.achievement strong{display:block;margin-bottom:5px}.achievement small{color:#777}
 canvas{width:100%;display:block}
