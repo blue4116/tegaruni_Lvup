@@ -1,18 +1,16 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getAuth, onAuthStateChanged, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, sendPasswordResetEmail }
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { getFirestore, doc, getDoc, setDoc, serverTimestamp }
+import { getFirestore, doc, getDoc, setDoc, deleteDoc, collection, getDocs, serverTimestamp }
   from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-import { getFunctions, httpsCallable } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-functions.js";
 import { firebaseConfig } from "./firebase-config.js";
 
 const configured = firebaseConfig && firebaseConfig.apiKey && !firebaseConfig.apiKey.startsWith("ここに");
-let auth = null, db = null, functions = null, processRates = {};
+let auth = null, db = null, processRates = {};
 if(configured){
   const fbApp = initializeApp(firebaseConfig);
   auth = getAuth(fbApp);
   db = getFirestore(fbApp);
-  functions = getFunctions(fbApp);
 }
 
 const workPresets = {
@@ -462,18 +460,34 @@ function renderRates(){
   el.innerHTML=Object.entries(processRates).map(([k,v])=>`<div class="admin-row">${escapeHtml(k.replace("::"," / "))}<b>${Number(v).toLocaleString("ja-JP")}円</b></div>`).join("")||"<p>工程単価はまだ設定されていません。</p>";
 }
 async function renderAdmin(){
-  const list=document.getElementById("adminUsers"); list.textContent="利用者情報を読み込み中…";
+  const list=document.getElementById("adminUsers");
+  list.innerHTML='<form id="adminAddForm" class="two"><label>管理者にする利用者のFirebase UID<input id="adminUid" type="text" required maxlength="128" autocomplete="off" placeholder="AuthenticationのユーザーUID"></label><button class="main-btn" type="submit">管理者に追加</button></form><div id="adminUserList">利用者情報を読み込み中…</div>';
+  list.querySelector("#adminAddForm").addEventListener("submit",async e=>{e.preventDefault(); await setAdminByUid(document.getElementById("adminUid").value.trim(),true);});
   try{
-    const result=await httpsCallable(functions,"getAdminOverview")();
-    list.innerHTML=`<form id="adminAddForm" class="two"><label>管理者にする利用者のメールアドレス<input id="adminEmail" type="email" required></label><button class="main-btn" type="submit">管理者に追加</button></form>`+
-      result.data.users.map(u=>`<div class="admin-row"><span>${escapeHtml(u.email||u.uid)}<small>工賃合計 ${Number(u.wageYen||0).toLocaleString("ja-JP")}円</small></span><span>${u.admin?"管理者":"利用者"}${u.email?` <button type="button" class="small-btn" data-email="${escapeHtml(u.email)}" data-enabled="${u.admin?"false":"true"}">${u.admin?"管理者解除":"管理者にする"}</button>`:""}</span></div>`).join("")||"<p>利用者はいません。</p>";
-    list.querySelector("#adminAddForm").addEventListener("submit",async e=>{e.preventDefault(); await setAdminByEmail(document.getElementById("adminEmail").value,true);});
-    list.querySelectorAll("button[data-email]").forEach(b=>b.addEventListener("click",()=>setAdminByEmail(b.dataset.email,b.dataset.enabled==="true")));
-  }catch(e){list.textContent="管理者情報を取得できませんでした。Cloud Functionsの公開と管理者設定を確認してください。";console.error(e);}
+    const [usersSnap,adminsSnap]=await Promise.all([getDocs(collection(db,"users")),getDocs(collection(db,"admins"))]);
+    const adminIds=new Set(adminsSnap.docs.map(x=>x.id));
+    const rows=usersSnap.docs.map(userDoc=>{
+      const uid=userDoc.id, profile=userDoc.data().data||{};
+      const wage=(profile.history||[]).reduce((sum,item)=>sum+(Number(item.wageYen)||0),0), isAdmin=adminIds.has(uid);
+      const roleAction=uid===currentUser.uid&&isAdmin?"<small>自分の権限は他の管理者が解除できます</small>":`<button type="button" class="small-btn" data-uid="${escapeHtml(uid)}" data-enabled="${isAdmin?"false":"true"}">${isAdmin?"管理者解除":"管理者にする"}</button>`;
+      return `<div class="admin-row"><span>${escapeHtml(uid)}<small>工賃合計 ${wage.toLocaleString("ja-JP")}円</small></span><span>${isAdmin?"管理者":"利用者"} ${roleAction}</span></div>`;
+    }).join("");
+    list.querySelector("#adminUserList").innerHTML=`<p class="reward-note">UIDはFirebase ConsoleのAuthentication → ユーザーから確認できます。</p>${rows||"<p>利用者の記録はまだありません。UIDを入力して管理者を追加できます。</p>"}`;
+    list.querySelectorAll("button[data-uid]").forEach(b=>b.addEventListener("click",()=>setAdminByUid(b.dataset.uid,b.dataset.enabled==="true")));
+  }catch(e){document.getElementById("adminUserList").textContent="利用者情報を取得できませんでした。Firestoreルールと管理者設定を確認してください。";console.error(e);}
 }
-async function setAdminByEmail(email,enabled){
-  try{await httpsCallable(functions,"setAdminRole")({email,enabled});await renderAdmin();}
-  catch(e){alert("管理者の変更に失敗しました。入力したメールアドレスと設定を確認してください。");console.error(e);}
+async function setAdminByUid(uid,enabled){
+  if(!currentUser || !uid || uid.length>128){alert("有効なFirebase UIDを入力してください。");return;}
+  const action=enabled?"管理者権限を付与しますか？この利用者は他の利用者の記録を閲覧し、管理者を追加・解除できます。":"この利用者の管理者権限を解除しますか？";
+  if(!window.confirm(`${uid} に対して${action}`))return;
+  try{
+    const roleRef=doc(db,"admins",uid);
+    if(enabled){
+      if((await getDoc(roleRef)).exists()){alert("この利用者はすでに管理者です。");return;}
+      await setDoc(roleRef,{grantedBy:currentUser.uid,grantedAt:serverTimestamp()});
+    }else await deleteDoc(roleRef);
+    await renderAdmin();
+  }catch(e){alert("管理者の変更に失敗しました。UIDと管理者権限を確認してください。");console.error(e);}
 }
 document.getElementById("adminToggle").addEventListener("click",()=>{const p=document.getElementById("adminPanel");p.classList.toggle("hidden");if(!p.classList.contains("hidden"))renderAdmin();});
 document.getElementById("rateForm").addEventListener("submit",async e=>{

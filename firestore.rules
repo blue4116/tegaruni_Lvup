@@ -3,7 +3,7 @@ service cloud.firestore {
   match /databases/{database}/documents {
     // Data model:
     // users/{uid}: { data: { selected, skills, history, levelHistory, goals, goalBonus, monthlyRewards, profileCreatedAt }, updatedAt }
-    // admins/{uid}: server-managed role marker; no client writes
+    // admins/{uid}: server bootstrap and existing admins can manage role markers.
     // settings/processRates: { rates: map, updatedAt }; admin writes only
     // Monthly badges are stored inside the owning user's profile because they are display-only rewards.
     // All users/{uid} data belongs to that UID. List/map limits bound profile growth.
@@ -46,6 +46,13 @@ service cloud.firestore {
         && request.resource.data.updatedAt is timestamp;
     }
 
+    function validAdminGrant() {
+      return request.resource.data.keys().hasAll(['grantedBy', 'grantedAt'])
+        && request.resource.data.keys().hasOnly(['grantedBy', 'grantedAt'])
+        && request.resource.data.grantedBy == request.auth.uid
+        && request.resource.data.grantedAt == request.time;
+    }
+
     match /users/{userId} {
       allow get: if isOwner(userId) || isAdmin();
       allow list: if isAdmin();
@@ -56,7 +63,9 @@ service cloud.firestore {
     match /admins/{userId} {
       allow get: if isOwner(userId) || isAdmin();
       allow list: if isAdmin();
-      allow write: if false;
+      allow create: if isAdmin() && validAdminGrant();
+      allow update: if false;
+      allow delete: if isAdmin() && userId != request.auth.uid;
     }
 
     match /settings/processRates {
